@@ -1,24 +1,49 @@
 # Starch4Kranz
-MATLAB and Python scripts for extracting vein density measurements from starch-stained leaf samples
 
-For MATLAB make sure all these functions are in the same directory as your images you wish to analyse or add them to your MATLAB path.
+MATLAB and Python scripts for extracting vein-density measurements from starch-stained leaf samples. Python version has been updated to v2; MATLAB version has not.
 
-For Python make sure the following libraries are installed in your environment:
-cv2
-numpy
-matplotlib
-skimage
-scipy
-plantcv
-statistics
+## Python
 
-## Starch4Kranz.m and Starch4Kranz.py
-Function file
+### Requirements
 
-## running_Starch4Kranz.m and running_Starch4Kranz.py
-Contains all that is needed to run Starch4Kranz.m script. 
+The Python implementation uses:
 
-## blur.m
-Blurs grayscale image - this code is copied from here:
-https://uk.mathworks.com/matlabcentral/answers/472573-write-a-function-called-blur-that-blurs-the-input-image?s_tid=mwa_osa_a
-I have asked how to reference this author but am yet to recieve a reply.
+- OpenCV (`cv2`)
+- NumPy
+- Matplotlib
+- scikit-image
+- SciPy
+- PlantCV
+- pandas
+- statistics (included in the Python standard library)
+
+The updated version has been tested with Python 3.13.
+
+A Conda environment can be created with:
+
+```bash
+conda create -n starch4kranz -c conda-forge python=3.13 plantcv opencv numpy scipy scikit-image matplotlib pandas
+conda activate starch4kranz
+```
+
+## MATLAB
+
+Ensure the MATLAB function files are either:
+
+- In the same directory as the images being analysed, or
+- Added to the MATLAB path.
+
+### `Starch4Kranz.m`
+
+Main MATLAB function.
+
+### `running_Starch4Kranz.m`
+
+Example script containing the settings required to run `Starch4Kranz.m`.
+
+### `blur.m`
+
+Blurs a grayscale image. This code was copied from:
+
+[MATLAB Central: Write a function called blur that blurs the input image](https://uk.mathworks.com/matlabcentral/answers/472573-write-a-function-called-blur-that-blurs-the-input-image?s_tid=mwa_osa_a)
+
