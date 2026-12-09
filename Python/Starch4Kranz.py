@@ -21,6 +21,102 @@ def round_to_odd(number):
         return rounded_number + 1
     else:
         return rounded_number
+
+
+def _trace_low_contrast_veins(
+    X_gray,
+    trim_factor,
+    pixel_length_um,
+    image_area_mm2,
+    filename,
+    initial_blur_factor,
+):
+    """Trace dark veins in images with uneven illumination or weak contrast.
+
+    A large morphological closing estimates the slowly varying background. The
+    difference between that background and the image enhances dark veins while
+    suppressing illumination gradients. Processing the full frame also avoids
+    the discontinuities produced by thresholding four independent quadrants.
+    """
+    height, width = X_gray.shape
+    image_scale = min(height, width)
+
+    # Suppress fine cellular texture without blurring away the vein network.
+    smoothing_sigma = max(1.5, image_scale / 512)
+    X_smooth = cv2.GaussianBlur(X_gray, (0, 0), smoothing_sigma)
+
+    # The background kernel must be wider than the veins, while scaling with
+    # image resolution. At 1536 x 2048 pixels this evaluates to 153 pixels.
+    background_size = round_to_odd(np.clip(image_scale // 10, 51, 301))
+    background_kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (background_size, background_size)
+    )
+    background = cv2.morphologyEx(X_smooth, cv2.MORPH_CLOSE, background_kernel)
+    vein_response = cv2.subtract(background, X_smooth)
+
+    # Otsu thresholding is now applied to illumination-corrected contrast, not
+    # raw brightness, so faint veins can be recovered across the whole image.
+    strong_threshold, _ = cv2.threshold(
+        vein_response, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+
+    # Keep weaker pixels only when they are connected to strong vein evidence.
+    # This hysteresis step restores faint interrupted veins without accepting
+    # isolated low-contrast texture throughout the image.
+    weak_threshold_ratio = 0.8
+    vein_mask = skimage.filters.apply_hysteresis_threshold(
+        vein_response,
+        low=weak_threshold_ratio * strong_threshold,
+        high=strong_threshold,
+    )
+
+    closing_radius = max(1, round(image_scale / 768))
+    vein_mask = skimage.morphology.closing(
+        vein_mask > 0, footprint=skimage.morphology.disk(closing_radius)
+    )
+
+    # Remove tiny isolated stain/texture regions before skeletonization. The
+    # cutoff is resolution-aware and is about 235 pixels for the supplied data.
+    maximum_noise_area = max(64, round((image_scale / 100) ** 2))
+    vein_mask = skimage.morphology.remove_small_objects(
+        vein_mask, max_size=maximum_noise_area
+    )
+
+    # Small holes inside a detected vein create two parallel skeleton tracks
+    # (and therefore falsely inflate vein length). Fill only these small,
+    # enclosed gaps; genuine interveinal spaces are much larger and remain.
+    maximum_hole_area = max(64, round((image_scale / 80) ** 2))
+    vein_mask = skimage.morphology.remove_small_holes(
+        vein_mask, max_size=maximum_hole_area
+    )
+
+    X_skel = skimage.morphology.skeletonize(vein_mask).astype(np.uint8) * 255
+
+    # The original trim factor was calibrated for a 1536-pixel short axis.
+    # Scale it for the larger problem images and prune twice: the first pass
+    # exposes a second layer of short terminal spurs, which the second removes.
+    T = max(0, round(trim_factor * image_scale / 1536))
+    pruning_passes = 2
+    for _ in range(pruning_passes):
+        previous_pixel_count = np.count_nonzero(X_skel)
+        X_skel, _, _ = pcv.morphology.prune(skel_img=X_skel, size=T)
+        if np.count_nonzero(X_skel) == previous_pixel_count:
+            break
+
+    skeleton_pixels = np.count_nonzero(X_skel > 20)
+    vein_density = (skeleton_pixels * pixel_length_um) / image_area_mm2
+
+    pcv.params.line_thickness = 10
+    image, _ = pcv.morphology.segment_skeleton(skel_img=X_skel, mask=X_gray)
+    # Keep the original public output format. Internal processing diagnostics
+    # are deliberately not exposed in the Processing field.
+    Processed = (
+        'whole_tf:' + str(T)
+        + '_bf:' + str(round(initial_blur_factor))
+        + '_FILE:' + filename
+    )
+
+    return vein_density, Processed, image
     
 ######
 ###### Finding connected pixels
@@ -77,20 +173,41 @@ def find_connected_pixels(skeleton_img, start_coord, end_coord, exp_elucidian_di
 def Starch4Kranz(filename, trim_factor, pixel_length_um, x_pixels, y_pixels, split_mode = "auto", shave = 40, initial_blur_factor=20, branch_threshold=125, endpoint_threshold=175, sd_threshold=75, trim_threshold=0.01, mono_min_param=30, monocot_branch_length_to_keep=200):
 
     
-    # Define image dimensions
-    pixel_area_um2 = pixel_length_um*pixel_length_um;
-    pixel_area_mm2 = pixel_area_um2/1000000;
-    
-    image_area_mm2 = (y_pixels*x_pixels)*(pixel_area_mm2);
-    
     # Read in image
     X = cv2.imread(filename)
+
+    if X is None:
+        raise FileNotFoundError('Could not read image: ' + str(filename))
     
     # Convert to grayscale
     X_gray = cv2.cvtColor(X, cv2.COLOR_BGR2GRAY)
+
+    # Use the actual image dimensions. The x_pixels and y_pixels arguments are
+    # retained for backward compatibility with existing calling scripts, but
+    # must not be trusted for cropping: the supplied image sets have different
+    # resolutions and the values in the original runner are reversed.
+    actual_y_pixels, actual_x_pixels = X_gray.shape
+    x_pixels = actual_x_pixels
+    y_pixels = actual_y_pixels
+    pixel_area_um2 = pixel_length_um * pixel_length_um
+    pixel_area_mm2 = pixel_area_um2 / 1000000
+    image_area_mm2 = (actual_y_pixels * actual_x_pixels) * pixel_area_mm2
     
     # Compute standard deviation of the grayscale image
     sd = X_gray.std()
+
+    # Low-contrast images need illumination correction rather than independent
+    # quadrant thresholds. High-contrast images continue through the original
+    # route below so their already-accurate tracing is preserved.
+    if (split_mode == "auto") and (sd <= sd_threshold):
+        return _trace_low_contrast_veins(
+            X_gray=X_gray,
+            trim_factor=trim_factor,
+            pixel_length_um=pixel_length_um,
+            image_area_mm2=image_area_mm2,
+            filename=filename,
+            initial_blur_factor=initial_blur_factor,
+        )
     
     # Start script for when "auto" and "split" are selected:
     
@@ -505,7 +622,7 @@ def Starch4Kranz(filename, trim_factor, pixel_length_um, x_pixels, y_pixels, spl
             plt.imshow(image)
             plt.title(Processed)
             plt.show
-            vein_density = vd        
+            vein_density = sum(vein)
     
     # Now we run for if the split mode is selected as "whole"
     elif (split_mode == "whole"):
